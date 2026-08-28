@@ -14,6 +14,7 @@ A Retrieval-Augmented Generation (RAG) system that lets you upload research pape
 | Vector DB | Pinecone | Free tier, managed vector search |
 | Backend | FastAPI | REST API for upload/query |
 | Frontend | Streamlit | Simple chat interface |
+| Observability | Custom `/metrics` endpoint (p50/p95 latency, cost tracking) | Lightweight production-style monitoring |
 
 ## Key Design Decisions
 
@@ -25,6 +26,7 @@ A Retrieval-Augmented Generation (RAG) system that lets you upload research pape
 - Initial testing with `top_k=3` (chunks retrieved per query) missed some valid answers present in the source document — e.g., a multi-part question about model architectures returned "not found" despite the answer being in the paper.
 - Increasing `top_k` to 6 resolved this, correctly retrieving and citing a complete, accurate answer. This suggests retrieval depth is a more significant lever than model choice for multi-part technical questions.
 - Source citation confirms every answer traces back to the correct uploaded document.
+- **Observability**: Added a `/metrics` endpoint tracking p50/p95 latency and estimated cost per request. Over an initial sample of 7 requests during development, p50 latency was ~25.4s and p95 was ~34.4s, with average cost of ~$0.00027 per query. Note: sample size is small (development-scale testing, not a load test); a production deployment would need a larger sample and persistent metrics storage (e.g., Prometheus) for statistically meaningful percentiles.
 
 ## Setup
 
@@ -55,6 +57,7 @@ streamlit run app.py
 
 - `POST /upload_pdfs/` — upload and index PDF documents
 - `POST /ask/` — ask a question against indexed documents
+- `GET /metrics` — view latency (p50/p95) and cost statistics
 
 ## Known Limitations
 
