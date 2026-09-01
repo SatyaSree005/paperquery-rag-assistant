@@ -63,3 +63,4 @@ streamlit run app.py
 
 - Retrieval quality depends on chunk size/overlap and `top_k`; very specific or multi-hop questions across document sections occasionally require tuning to retrieve the right context.
 - Free-tier API rate limits apply (Groq, Pinecone) — sufficient for demo/portfolio use, not production scale.
+- Deployment memory limit: Render's free tier (512MB) is insufficient for sentence-transformers' memory footprint under load, causing /ask/ crashes. Runs correctly locally with Docker; production would need a higher-memory tier or lighter embedding approach.
