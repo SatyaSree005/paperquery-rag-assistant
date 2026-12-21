@@ -8,6 +8,10 @@ def render_uploader():
     if st.sidebar.button("Upload DB") and uploaded_files:
         response=upload_pdfs_api(uploaded_files)
         if response.status_code==200:
-            st.sidebar.success("Uploaded successfully")
+            result=response.json()
+            for name in result["indexed"]:
+                st.sidebar.success(f"Uploaded: {name}")
+            for item in result["rejected"]:
+                st.sidebar.warning(f"Not added: {item['file']}. {item['reason']}")
         else:
             st.sidebar.error(f"Error:{response.text}")

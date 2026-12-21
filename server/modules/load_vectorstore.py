@@ -7,6 +7,7 @@ from pinecone import Pinecone, ServerlessSpec
 from langchain_community.document_loaders import PyPDFLoader
 from langchain_text_splitters import RecursiveCharacterTextSplitter
 from langchain_community.embeddings import HuggingFaceEmbeddings
+from modules.guardrails import check_research_paper
 
 load_dotenv()
 
@@ -44,6 +45,8 @@ index=pc.Index(PINECONE_INDEX_NAME)
 def load_vectorstore(uploaded_files):
     embed_model = HuggingFaceEmbeddings(model_name="sentence-transformers/all-MiniLM-L6-v2")
     file_paths = []
+    indexed = []
+    rejected = []
 
     for file in uploaded_files:
         save_path = Path(UPLOAD_DIR) / file.filename
@@ -54,6 +57,14 @@ def load_vectorstore(uploaded_files):
     for file_path in file_paths:
         loader = PyPDFLoader(file_path)
         documents = loader.load()
+
+        # guardrail: stop non-papers here, before they are embedded or stored
+        text = "\n".join(doc.page_content for doc in documents)
+        check = check_research_paper(text)
+        if not check.is_research_paper:
+            os.remove(file_path)
+            rejected.append({"file": Path(file_path).name, "reason": check.reason})
+            continue
 
         splitter = RecursiveCharacterTextSplitter(chunk_size=500, chunk_overlap=50)
         chunks = splitter.split_documents(documents)
@@ -71,3 +82,6 @@ def load_vectorstore(uploaded_files):
             progress.update(len(embeddings))
 
         print(f"✅ Upload complete for {file_path}")
+        indexed.append(Path(file_path).name)
+
+    return {"indexed": indexed, "rejected": rejected}

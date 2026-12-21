@@ -11,9 +11,9 @@ router=APIRouter()
 async def upload_pdfs(files:List[UploadFile] = File(...)):
     try:
         logger.info("Recieved uploaded files")
-        load_vectorstore(files)
-        logger.info("Document added to vectorstore")
-        return {"messages":"Files processed and vectorstore updated"}
+        result = load_vectorstore(files)
+        logger.info(f"Upload result: {result}")
+        return {"messages":"Files processed", **result}
     except Exception as e:
         logger.exception("Error during PDF upload")
         return JSONResponse(status_code=500,content={"error":str(e)})
