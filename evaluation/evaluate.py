@@ -2,8 +2,8 @@
 
 Run from this folder, in order:
     python evaluate.py retrieval   # hit rate, MRR and speed. No LLM calls.
-    python evaluate.py answers     # ask the real LLM every question, with k=3 and k=6
-    python evaluate.py ragas       # score the k=6 answers with Ragas (slow: free-tier limits)
+    python evaluate.py answers     # ask the real LLM every question, with each setting
+    python evaluate.py ragas       # score the k=6 and reranked answers with Ragas (slow: free-tier limits)
     python evaluate.py report      # print all the scores
 
 Everything is saved in results.json after each step, so a stopped run can be continued.
@@ -28,8 +28,10 @@ load_dotenv(SERVER / ".env")
 RESULTS = HERE / "results.json"
 INDEX_NAME = "medicalindex-local"
 K_VALUES = (3, 6)
+SETTINGS = ("3", "6", "rerank")  # "rerank" is what the app does: fetch 20, rerank, keep 6
 DEPTH = 20                       # how many chunks to fetch when looking for the rank
 JUDGE_MODEL = "qwen/qwen3.8-27b"  # not the model that wrote the answers
+RAGAS_KEYS = {"6": "ragas", "rerank": "ragas_rerank"}  # where each setting's scores are saved
 NOT_FOUND = "couldn't find relevant information"
 
 questions = json.loads((HERE / "questions.json").read_text(encoding="utf-8"))
@@ -64,11 +66,14 @@ def rank_of_evidence(item, chunks):
 
 def run_retrieval():
     from langchain_community.embeddings import HuggingFaceEmbeddings
+    from langchain_core.documents import Document
+    from modules.reranker import FETCH_K, KEEP_K, rerank
     from pinecone import Pinecone
 
     embed_model = HuggingFaceEmbeddings(model_name="sentence-transformers/all-MiniLM-L6-v2")
     index = Pinecone(api_key=os.environ["PINECONE_API_KEY"]).Index(INDEX_NAME)
     index.query(vector=embed_model.embed_query("warm up"), top_k=1)
+    rerank("warm up", [Document(page_content="warm up")])
 
     results = load_results()
     for item in questions:
@@ -85,7 +90,18 @@ def run_retrieval():
         entry["chunks"] = chunks[: max(K_VALUES)]
         entry["sources"] = [Path(m["metadata"]["source"]).name for m in matches][: max(K_VALUES)]
         entry["rank"] = rank_of_evidence(item, chunks) if item["evidence"] else None
+
+        docs = [Document(page_content=c) for c in chunks[:FETCH_K]]
+        start = time.perf_counter()
+        reranked = [d.page_content for d in rerank(item["question"], docs, keep=FETCH_K)]
+        entry["rerank_ms"] = round((time.perf_counter() - start) * 1000, 1)
+        entry["reranked_chunks"] = reranked[:KEEP_K]
+        entry["reranked_rank"] = rank_of_evidence(item, reranked) if item["evidence"] else None
     save_results(results)
+
+
+def chunks_for(entry, setting):
+    return entry["reranked_chunks"] if setting == "rerank" else entry["chunks"][:int(setting)]
 
 
 def run_answers():
@@ -103,14 +119,14 @@ def run_answers():
     for item in questions:
         entry = results[str(item["id"])]
         answers = entry.setdefault("answers", {})
-        for k in K_VALUES:
-            if str(k) in answers:
+        for setting in SETTINGS:
+            if setting in answers:
                 continue
-            docs = [Document(page_content=c) for c in entry["chunks"][:k]]
+            docs = [Document(page_content=c) for c in chunks_for(entry, setting)]
             chain = get_llm_chain(FixedRetriever(docs=docs))
-            answers[str(k)] = chain.invoke({"query": item["question"]})["result"]
+            answers[setting] = chain.invoke({"query": item["question"]})["result"]
             save_results(results)
-            print(f"question {item['id']}, k={k}: done", flush=True)
+            print(f"question {item['id']}, {setting}: done", flush=True)
             time.sleep(10)
 
 
@@ -146,15 +162,15 @@ async def score_all():
     short = make_metrics(max_tokens=950, reasoning_effort="none")
 
     results = load_results()
-    for item in questions:
-        if item["answer"] is None:      # Ragas needs a correct answer to compare with
-            continue
+    jobs = [(q, setting) for setting in RAGAS_KEYS for q in questions if q["answer"] is not None]
+    for item, setting in jobs:          # Ragas needs a correct answer to compare with
         entry = results[str(item["id"])]
-        scores = entry.setdefault("ragas", {})
+        scores = entry.setdefault(RAGAS_KEYS[setting], {})
+        label = f"question {item['id']}, {setting}"
         fields = {
             "user_input": item["question"],
-            "response": entry["answers"]["6"],
-            "retrieved_contexts": entry["chunks"],
+            "response": entry["answers"][setting],
+            "retrieved_contexts": chunks_for(entry, setting),
             "reference": item["answer"],
         }
         for name in needed:
@@ -167,13 +183,13 @@ async def score_all():
                 await asyncio.sleep(60)
                 try:
                     result = await short[name].ascore(**inputs)
-                    entry.setdefault("short_judge", []).append(name)
+                    entry.setdefault("short_judge", []).append(f"{setting} {name}")
                 except Exception as error:
-                    print(f"question {item['id']}, {name}: FAILED {str(error)[:300]}", flush=True)
+                    print(f"{label}, {name}: FAILED {str(error)[:300]}", flush=True)
                     continue
             scores[name] = round(float(result.value), 3)
             save_results(results)
-            print(f"question {item['id']}, {name}: {scores[name]}", flush=True)
+            print(f"{label}, {name}: {scores[name]}", flush=True)
             await asyncio.sleep(15)
 
 
@@ -184,27 +200,34 @@ def report():
     get = lambda q: results[str(q["id"])]
 
     print(f"{len(answerable)} answerable and {len(unanswerable)} unanswerable questions\n")
-    ranks = [get(q)["rank"] for q in answerable]
-    for k in (*K_VALUES, 10, DEPTH):
-        hits = sum(r is not None and r <= k for r in ranks)
-        print(f"hit rate@{k}: {hits}/{len(ranks)} = {hits / len(ranks):.0%}")
-    print(f"MRR@{DEPTH}: {sum(1 / r for r in ranks if r) / len(ranks):.2f}")
-    print(f"retrieval time, median: {statistics.median(get(q)['retrieval_ms'] for q in questions):.0f} ms")
-    print("missed at k=6:", [(q["id"], get(q)["rank"]) for q in answerable if not get(q)["rank"] or get(q)["rank"] > 6])
+    for title, rank_key, time_key in (
+        ("vector search only", "rank", "retrieval_ms"),
+        ("with reranking", "reranked_rank", "rerank_ms"),
+    ):
+        ranks = [get(q)[rank_key] for q in answerable]
+        print(title)
+        for k in (*K_VALUES, 10, DEPTH):
+            hits = sum(r is not None and r <= k for r in ranks)
+            print(f"  hit rate@{k}: {hits}/{len(ranks)} = {hits / len(ranks):.0%}")
+        print(f"  MRR@{DEPTH}: {sum(1 / r for r in ranks if r) / len(ranks):.2f}")
+        print(f"  time for this step, median: {statistics.median(get(q)[time_key] for q in questions):.0f} ms")
+        print("  not in the top 6:", [(q["id"], r) for q, r in zip(answerable, ranks) if not r or r > 6])
 
-    refused = lambda q, k: NOT_FOUND in get(q)["answers"][str(k)].replace("’", "'").lower()
-    if "answers" in get(questions[0]):
-        for k in K_VALUES:
-            wrong = [q["id"] for q in answerable if refused(q, k)]
-            right = sum(refused(q, k) for q in unanswerable)
-            print(f"\nk={k}: said 'not found' on {len(wrong)}/{len(answerable)} answerable questions {wrong}")
-            print(f"k={k}: correctly said 'not found' on {right}/{len(unanswerable)} unanswerable questions")
+    refused = lambda q, s: NOT_FOUND in get(q)["answers"][s].replace("’", "'").lower()
+    for s in SETTINGS:
+        if not all(s in get(q).get("answers", {}) for q in questions):
+            continue
+        wrong = [q["id"] for q in answerable if refused(q, s)]
+        right = sum(refused(q, s) for q in unanswerable)
+        print(f"\n{s}: said 'not found' on {len(wrong)}/{len(answerable)} answerable questions {wrong}")
+        print(f"{s}: correctly said 'not found' on {right}/{len(unanswerable)} unanswerable questions")
 
     print()
-    for name in ("faithfulness", "answer_relevancy", "context_recall"):
-        scores = [get(q)["ragas"][name] for q in answerable if get(q).get("ragas", {}).get(name) is not None]
-        if scores:
-            print(f"ragas {name}: {statistics.mean(scores):.3f} (n={len(scores)})")
+    for setting, key in RAGAS_KEYS.items():
+        for name in ("faithfulness", "answer_relevancy", "context_recall"):
+            scores = [get(q)[key][name] for q in answerable if get(q).get(key, {}).get(name) is not None]
+            if scores:
+                print(f"ragas, {setting}, {name}: {statistics.mean(scores):.3f} (n={len(scores)})")
 
 
 if __name__ == "__main__":

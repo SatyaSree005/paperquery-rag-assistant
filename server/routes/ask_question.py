@@ -2,6 +2,7 @@ from fastapi import APIRouter, Form
 from fastapi.responses import JSONResponse
 from modules.llm import get_llm_chain
 from modules.query_handlers import query_chain
+from modules.reranker import FETCH_K, rerank
 from langchain_core.documents import Document
 from langchain_core.retrievers import BaseRetriever
 from langchain_community.embeddings import HuggingFaceEmbeddings
@@ -24,13 +25,14 @@ async def ask_question(question: str = Form(...)):
         index = pc.Index("medicalindex-local")
         embed_model = HuggingFaceEmbeddings(model_name="sentence-transformers/all-MiniLM-L6-v2")
         embedded_query = embed_model.embed_query(question)
-        res = index.query(vector=embedded_query, top_k=6, include_metadata=True)
+        res = index.query(vector=embedded_query, top_k=FETCH_K, include_metadata=True)
         docs = [
             Document(
                 page_content=match["metadata"].get("text", ""),
                 metadata=match["metadata"]
             ) for match in res["matches"]
         ]
+        docs = rerank(question, docs)
         class SimpleRetriever(BaseRetriever):
             tags: Optional[List[str]] = Field(default_factory=list)
             metadata: Optional[dict] = Field(default_factory=dict)

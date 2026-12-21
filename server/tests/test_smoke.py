@@ -50,7 +50,7 @@ def test_metrics_answers(client):
 
 def test_ask_returns_answer_and_sources_and_is_counted(client, monkeypatch):
     route = sys.modules["routes.ask_question"]
-    monkeypatch.setattr(route, "Pinecone", MagicMock())
+    monkeypatch.setattr(route, "Pinecone", MagicMock())   # finds no chunks, so the reranker is not loaded
     monkeypatch.setattr(route, "HuggingFaceEmbeddings", MagicMock())
     monkeypatch.setattr(route, "get_llm_chain", lambda retriever: lambda inputs: {
         "result": "It uses a graph neural network.",
@@ -64,6 +64,26 @@ def test_ask_returns_answer_and_sources_and_is_counted(client, monkeypatch):
     assert response.json()["response"] == "It uses a graph neural network."
     assert response.json()["sources"] == ["paper.pdf"]
     assert client.get("/metrics").json()["total_requests"] == before + 1
+
+
+def test_ask_reranks_20_chunks_and_gives_the_best_6_to_the_llm(client, monkeypatch):
+    route = sys.modules["routes.ask_question"]
+    pinecone = MagicMock()
+    query = pinecone.return_value.Index.return_value.query
+    query.side_effect = lambda top_k, **_: {"matches": [{"metadata": {"text": str(n)}} for n in range(top_k)]}
+    monkeypatch.setattr(route, "Pinecone", pinecone)
+    monkeypatch.setattr(route, "HuggingFaceEmbeddings", MagicMock())
+    fake_model = MagicMock()
+    fake_model.predict = lambda pairs: [float(text) for _, text in pairs]   # a higher number is a better chunk
+    monkeypatch.setattr("modules.reranker.get_reranker", lambda: fake_model)
+    seen = []
+    monkeypatch.setattr(route, "get_llm_chain", lambda retriever: lambda inputs: {
+        "result": "ok",
+        "source_documents": seen.extend(retriever.invoke("question")) or [],
+    })
+
+    assert client.post("/ask/", data={"question": "Which model is used?"}).status_code == 200
+    assert [d.page_content for d in seen] == ["19", "18", "17", "16", "15", "14"]
 
 
 def test_ask_without_a_question_is_rejected(client):

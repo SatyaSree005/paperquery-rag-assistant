@@ -3,7 +3,7 @@
 A Retrieval-Augmented Generation (RAG) system that lets you upload research papers (PDFs) and ask questions about them, with answers grounded in and cited back to the actual source documents.
 
 ## Architecture
-``` PDF Upload -> Chunking -> Local Embeddings -> Pinecone Vector Store | User Question -> Embed Query -> Retrieve top-k chunks -> Groq LLM -> Grounded Answer + Sources ```
+``` PDF Upload -> Chunking -> Local Embeddings -> Pinecone Vector Store | User Question -> Embed Query -> Retrieve 20 chunks -> Rerank, keep best 6 -> Groq LLM -> Grounded Answer + Sources ```
 
 ## Tech Stack
 
@@ -12,6 +12,7 @@ A Retrieval-Augmented Generation (RAG) system that lets you upload research pape
 | LLM | Groq (openai/gpt-oss-120b) | Free tier, fast inference |
 | Embeddings | sentence-transformers (all-MiniLM-L6-v2) | Runs fully locally — no external API dependency, no rate limits, no signup needed for this component |
 | Vector DB | Pinecone | Free tier, managed vector search |
+| Reranker | Local cross-encoder (ms-marco-MiniLM-L-6-v2) | Reads the question with each of the 20 chunks and keeps the best 6 for the LLM |
 | Backend | FastAPI | REST API for upload/query |
 | Frontend | Streamlit | Simple chat interface |
 | Guardrail | Groq LLM + Pydantic check on upload | Keeps letters, invoices and other non-papers out of the index |
@@ -28,13 +29,14 @@ A Retrieval-Augmented Generation (RAG) system that lets you upload research pape
 
 Tested on 28 questions about one paper. Full results, limits and instructions: [evaluation/README.md](evaluation/README.md).
 
-| | k=3 | k=6 |
-|---|---|---|
-| Hit rate (answer chunks retrieved) | 15/24 = 62% | 16/24 = 67% |
-| Correct answers | 15/24 | 16/24 |
-| "Not found" on unanswerable questions | 4/4 | 4/4 |
+| | k=3 | k=6 | Fetch 20, rerank, keep 6 (the app) |
+|---|---|---|---|
+| Hit rate (answer chunks reach the LLM) | 15/24 = 62% | 16/24 = 67% | 19/24 = 79% |
+| Correct answers | 15/24 | 16/24 | 19/24 |
+| Wrong answers | 0 | 2 | 0 |
+| "Not found" on unanswerable questions | 4/4 | 4/4 | 4/4 |
 
-Raising `top_k` barely helped, so better search (query expansion, reranking, hybrid search) is the next step.
+Raising `top_k` barely helped, and reranking helped more. The questions still missed need a better first search (query expansion, hybrid search).
 
 ## Development Notes
 
